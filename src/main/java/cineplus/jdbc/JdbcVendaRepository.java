@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 
 public class JdbcVendaRepository implements VendaRepository {
+
+    /** Status gravado no ingresso vendido (igual ao desktop). */
     static final String STATUS_INGRESSO_VENDIDO = "Validado";
 
     private final ConexaoJdbc conexao;
@@ -27,6 +29,8 @@ public class JdbcVendaRepository implements VendaRepository {
         this.conexao = conexao;
         this.assentos = assentos;
     }
+
+    /** Venda, ingressos e itens são gravados em uma única transação (mesmo se chamado isoladamente). */
     @Override
     public void salvar(Venda venda) {
         conexao.executarSemRetorno(() -> {
@@ -36,6 +40,7 @@ public class JdbcVendaRepository implements VendaRepository {
             inserirItens(venda, idVenda);
         });
     }
+
     private int inserirVenda(Venda venda) {
         String sql = "INSERT INTO Venda (data_hora_venda, valor_total, status_pagamento) VALUES (?, ?, ?)";
         return conexao.comConexao("Erro ao gravar a venda", c -> {
@@ -68,7 +73,7 @@ public class JdbcVendaRepository implements VendaRepository {
                     st.setInt(1, idSessao);
                     st.setInt(2, idVenda);
                     st.setInt(3, idAssento);
-                    st.setBytes(4, new byte[0]); 
+                    st.setBytes(4, new byte[0]); // QR code ainda não gerado (igual ao desktop)
                     st.setString(5, STATUS_INGRESSO_VENDIDO);
                     st.executeUpdate();
                     return null;
@@ -76,6 +81,7 @@ public class JdbcVendaRepository implements VendaRepository {
             });
         }
     }
+
     private void inserirItens(Venda venda, int idVenda) {
         String sql = "INSERT INTO Item_venda (id_venda, tipo_item, quantidade, id_produto) VALUES (?, ?, ?, ?)";
         for (ItemVenda item : venda.getItens()) {
@@ -91,6 +97,11 @@ public class JdbcVendaRepository implements VendaRepository {
             });
         }
     }
+
+    /**
+     * Duas consultas simples (vendas e ingressos) montadas em Java, no lugar da consulta única com
+     * 5 JOINs, GROUP_CONCAT e DATE_FORMAT (específicos do MySQL) que ficava na tela ADM.
+     */
     @Override
     public List<ResumoVenda> listarResumos() {
         String sqlVendas = "SELECT idvenda, data_hora_venda, valor_total, status_pagamento FROM Venda "
@@ -110,12 +121,13 @@ public class JdbcVendaRepository implements VendaRepository {
                         k -> new DetalhesIngressos());
                     if (d.titulo == null) {
                         d.titulo = rs.getString("titulo");
-                        d.horario = JdbcSessaoRepository.lerHorario(rs.getString("data_hora"));
+                        d.horario = JdbcSessaoRepository.lerDataHora(rs.getString("data_hora")).toLocalTime();
                         d.sala = rs.getInt("id_sala");
                     }
                     d.assentos.add(Assento.parse(rs.getString("fila") + rs.getInt("numero_assento")));
                 }
             }
+
             List<ResumoVenda> resumos = new ArrayList<>();
             try (PreparedStatement st = c.prepareStatement(sqlVendas); ResultSet rs = st.executeQuery()) {
                 while (rs.next()) {
@@ -129,6 +141,7 @@ public class JdbcVendaRepository implements VendaRepository {
             return resumos;
         });
     }
+
     private static final class DetalhesIngressos {
         String titulo;
         LocalTime horario;

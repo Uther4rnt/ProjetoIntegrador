@@ -5,6 +5,7 @@ import cineplus.exception.PersistenciaException;
 import cineplus.jdbc.ConexaoJdbc;
 import cineplus.jdbc.JdbcAssentoRepository;
 import cineplus.jdbc.JdbcEstoqueRepository;
+import cineplus.jdbc.JdbcSessaoRepository;
 import cineplus.jdbc.JdbcVendaRepository;
 import cineplus.model.Assento;
 import cineplus.model.Carrinho;
@@ -23,14 +24,27 @@ import cineplus.teste.TesteBanco;
 import cineplus.teste.TransacaoEmMemoria;
 import cineplus.teste.Verificador;
 import java.math.BigDecimal;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
+
+/**
+ * Testes do núcleo executados pelo método main() (requisito da atividade).
+ *
+ *   - Sem argumentos: roda todos os cenários com um "banco" em memória (não precisa de MySQL).
+ *   - Com --banco: além disso, faz uma leitura de teste no MySQL real configurado em
+ *     cineplus.properties (não altera dados).
+ *
+ * O programa termina com código 0 se tudo passou e 1 se algum teste falhou.
+ */
 public class Main {
+
+    /** Relógio fixo: 08/06/2026, 15:00 em São Paulo. A sessão das 14:00 já começou; a das 19:00 não. */
     private static final Clock RELOGIO = Clock.fixed(Instant.parse("2026-06-08T18:00:00Z"),
         ZoneId.of("America/Sao_Paulo"));
 
@@ -45,6 +59,7 @@ public class Main {
         testarVenda();
         testarRelatorio();
         testarSessoes();
+        testarLeituraDeDataHora();
         testarEstoque();
         testarAutenticacao();
         testarTransacaoJdbc();
@@ -56,9 +71,14 @@ public class Main {
         System.out.printf("%nResultado: %d OK, %d falha(s)%n", V.ok(), V.falhas());
         System.exit(V.falhas() == 0 ? 0 : 1);
     }
-private static Contexto novoContexto(BancoEmMemoria banco, TransacaoEmMemoria transacao) {
+
+    // ------------------------------------------------------------------ montagem dos cenários
+
+    private static Contexto novoContexto(BancoEmMemoria banco, TransacaoEmMemoria transacao) {
         return new Contexto(transacao, banco, banco, banco, banco, banco, banco, RELOGIO, "admin", "1234");
     }
+
+    /** Banco com os produtos do cardápio original e uma sessão às 19:00 na sala 2. */
     private static BancoEmMemoria bancoPadrao() {
         BancoEmMemoria banco = new BancoEmMemoria();
         banco.cadastrarProduto("Pipoca Grande", "20.00", 10);
@@ -72,6 +92,9 @@ private static Contexto novoContexto(BancoEmMemoria banco, TransacaoEmMemoria tr
     private static int idDaSessaoPadrao(BancoEmMemoria banco) {
         return banco.listarAtivas().get(0).id();
     }
+
+    // ------------------------------------------------------------------ cenários
+
     private static void testarAssento() {
         System.out.println("\n== Assento ==");
         V.igual("'a1' e ' A1 ' viram o mesmo assento", Assento.parse("a1"), Assento.parse(" A1 "));
@@ -126,6 +149,8 @@ private static Contexto novoContexto(BancoEmMemoria banco, TransacaoEmMemoria tr
 
     private static void testarVenda() {
         System.out.println("\n== Venda ==");
+
+        // 1) venda completa
         BancoEmMemoria banco = bancoPadrao();
         TransacaoEmMemoria transacao = new TransacaoEmMemoria();
         Contexto ctx = novoContexto(banco, transacao);
@@ -147,13 +172,16 @@ private static Contexto novoContexto(BancoEmMemoria banco, TransacaoEmMemoria tr
             ctx.assentos().listarOcupados(idSessao).containsAll(
                 java.util.List.of(Assento.parse("A1"), Assento.parse("A2"))));
         V.igual("tudo ocorreu em 1 transação", 1, transacao.execucoes());
-        
+
+        // 2) validações de entrada
         Carrinho vazio = ctx.carrinhos().novoCarrinho(idSessao);
         V.esperaNegocio("carrinho vazio", "vazio", () -> ctx.vendas().finalizar(vazio, FormaPagamento.PIX));
         Carrinho semPagamento = ctx.carrinhos().novoCarrinhoSomenteLanches();
         ctx.carrinhos().adicionarProduto(semPagamento, "Pipoca Média");
         V.esperaNegocio("sem forma de pagamento", "forma de pagamento",
             () -> ctx.vendas().finalizar(semPagamento, null));
+
+        // 3) falha ao gravar: o estoque NÃO pode ser alterado
         BancoEmMemoria bancoFalha = bancoPadrao();
         Contexto ctxFalha = novoContexto(bancoFalha, new TransacaoEmMemoria());
         Carrinho c = ctxFalha.carrinhos().novoCarrinhoSomenteLanches();
@@ -169,6 +197,7 @@ private static Contexto novoContexto(BancoEmMemoria banco, TransacaoEmMemoria tr
         V.igual("estoque intacto após falha", 10, bancoFalha.quantidadeEmEstoque("Pipoca Grande"));
         V.igual("nenhuma venda gravada após falha", 0, bancoFalha.vendas().size());
 
+        // 4) o estoque acabou entre a escolha e o pagamento
         BancoEmMemoria bancoEstoque = bancoPadrao();
         Contexto ctxEstoque = novoContexto(bancoEstoque, new TransacaoEmMemoria());
         Carrinho c2 = ctxEstoque.carrinhos().novoCarrinhoSomenteLanches();
@@ -225,7 +254,7 @@ private static Contexto novoContexto(BancoEmMemoria banco, TransacaoEmMemoria tr
         V.igual("status inicial", Sessao.STATUS_DISPONIVEL, futura.status());
         V.igual("filme e sessão em 1 transação", 1, transacao.execucoes());
         V.igual("rótulo da sala 10 (antes saía 'Sala 010')", "Sala 10",
-            new Sessao(1, futura.filme(), 10, futura.horario(), Sessao.STATUS_DISPONIVEL).rotuloSala());
+            new Sessao(1, futura.filme(), 10, futura.dataHora(), Sessao.STATUS_DISPONIVEL).rotuloSala());
 
         V.esperaNegocio("título vazio", "título", () ->
             ctx.sessoes().cadastrarFilmeComSessao("  ", "Ficção", "100", "Sala 01", "14:00"));
@@ -244,6 +273,52 @@ private static Contexto novoContexto(BancoEmMemoria banco, TransacaoEmMemoria tr
         V.igual("sessão cancelada some da listagem", 1, ctx.sessoes().listarSessoes().size());
         V.esperaNegocio("cancelar de novo", "já foi cancelada", () -> ctx.sessoes().cancelarSessao(futura.id()));
         V.esperaNegocio("cancelar inexistente", "não encontrada", () -> ctx.sessoes().cancelarSessao(999));
+
+        // A coluna do banco é DATETIME: a DATA importa, não só a hora.
+        Sessao deAmanha = ctx.sessoes().cadastrarFilmeComSessao("Barbie", "Comédia", "114 min",
+            "Sala 03", "14:00", LocalDate.of(2026, 6, 9));
+        ctx.sessoes().cancelarSessao(deAmanha.id());
+        V.igual("sessão de amanhã às 14:00 pode ser cancelada (hoje já passou das 14:00)",
+            Sessao.STATUS_CANCELADA, banco.buscarPorId(deAmanha.id()).get().status());
+        Sessao deOntem = ctx.sessoes().cadastrarFilmeComSessao("Oppenheimer", "Drama", "180 min",
+            "Sala 04", "19:00", LocalDate.of(2026, 6, 7));
+        V.esperaNegocio("sessão de ontem às 19:00 não pode ser cancelada", "já iniciadas",
+            () -> ctx.sessoes().cancelarSessao(deOntem.id()));
+        V.esperaNegocio("data da sessão é obrigatória", "data da sessão", () ->
+            ctx.sessoes().cadastrarFilmeComSessao("X", "Y", "100", "Sala 01", "14:00", null));
+    }
+
+    /** O desktop gravava o texto "14:00" na coluna DATETIME; o núcleo grava data completa e lê dados antigos. */
+    private static void testarLeituraDeDataHora() {
+        System.out.println("\n== Coluna data_hora (DATETIME e linhas antigas do desktop) ==");
+        try {
+            V.igual("DATETIME do MySQL", LocalDateTime.of(2026, 6, 8, 14, 0),
+                JdbcSessaoRepository.lerDataHora("2026-06-08 14:00:00"));
+            V.igual("DATETIME com fração", LocalDateTime.of(2026, 6, 8, 14, 0),
+                JdbcSessaoRepository.lerDataHora("2026-06-08 14:00:00.0"));
+            V.igual("texto antigo '14:00' (data legada 01/01/1970)", LocalDateTime.of(1970, 1, 1, 14, 0),
+                JdbcSessaoRepository.lerDataHora("14:00"));
+            V.igual("data zerada '0000-00-00 16:00:00'", LocalDateTime.of(1970, 1, 1, 16, 0),
+                JdbcSessaoRepository.lerDataHora("0000-00-00 16:00:00"));
+        } catch (SQLException e) {
+            V.verificar("leitura de data/hora válida não deveria falhar: " + e.getMessage(), false);
+        }
+        for (String invalido : new String[]{"abc", "", "25:99"}) {
+            boolean recusou = false;
+            try {
+                JdbcSessaoRepository.lerDataHora(invalido);
+            } catch (SQLException e) {
+                recusou = true;
+            }
+            V.verificar("valor inválido '" + invalido + "' é recusado", recusou);
+        }
+
+        ConexaoFalsa bd = new ConexaoFalsa();
+        JdbcSessaoRepository repositorio = new JdbcSessaoRepository(new ConexaoJdbc(bd.fabrica()));
+        repositorio.salvar(new Sessao(null, new Filme(3, "Duna", "Ficção", "155"), 2,
+            LocalDateTime.of(2026, 6, 8, 19, 0), Sessao.STATUS_DISPONIVEL));
+        V.verificar("grava data e hora completas na coluna DATETIME (e não só '19:00')",
+            bd.eventos().contains("param 3=2026-06-08 19:00:00.0"));
     }
 
     private static void testarEstoque() {
@@ -258,9 +333,16 @@ private static Contexto novoContexto(BancoEmMemoria banco, TransacaoEmMemoria tr
         V.igual("quantidade atualizada", 7, banco.quantidadeEmEstoque("Pipoca Grande"));
         V.esperaNegocio("produto sem estoque cadastrado", "sem registro", () -> ctx.estoque().definirQuantidade(999, 1));
     }
+
+    /**
+     * Confere o controle de transações da camada JDBC com uma conexão simulada: commit quando tudo
+     * dá certo, rollback quando algo falha, e uma única conexão para todas as operações da transação.
+     * (O SQL em si só é validado contra o MySQL real com a opção --banco.)
+     */
     private static void testarTransacaoJdbc() {
         System.out.println("\n== Transação JDBC (conexão simulada) ==");
 
+        // 1) sucesso: duas operações, uma conexão, um commit
         ConexaoFalsa ok = new ConexaoFalsa();
         ConexaoJdbc conexaoOk = new ConexaoJdbc(ok.fabrica());
         JdbcEstoqueRepository estoqueOk = new JdbcEstoqueRepository(conexaoOk);
@@ -274,31 +356,37 @@ private static Contexto novoContexto(BancoEmMemoria banco, TransacaoEmMemoria tr
         V.igual("conexão fechada ao final", 1, ok.contar("close"));
         V.verificar("baixa envia (quantidade, produto, quantidade) = (2, 1, 2)",
             ok.eventos().containsAll(List.of("param 1=2", "param 2=1", "param 3=2")));
+
+        // 2) falha no meio (2ª baixa sem estoque): rollback e nenhum commit
         ConexaoFalsa falha = new ConexaoFalsa();
         ConexaoJdbc conexaoFalha = new ConexaoJdbc(falha.fabrica());
         JdbcEstoqueRepository estoqueFalha = new JdbcEstoqueRepository(conexaoFalha);
         V.esperaNegocio("2ª baixa sem estoque lança NegocioException", "Estoque insuficiente",
             () -> conexaoFalha.executarSemRetorno(() -> {
                 estoqueFalha.baixar(1, 2);
-                falha.setLinhasAfetadas(0);
+                falha.setLinhasAfetadas(0); // a partir daqui o UPDATE não encontra linha com estoque suficiente
                 estoqueFalha.baixar(2, 99);
             }));
         V.igual("rollback executado", 1, falha.contar("rollback"));
         V.igual("nenhum commit", 0, falha.contar("commit"));
         V.igual("conexão fechada mesmo com falha", 1, falha.contar("close"));
 
+        // 3) fora de uma transação cada operação abre e fecha a própria conexão
         ConexaoFalsa solta = new ConexaoFalsa();
         JdbcEstoqueRepository estoqueSolto = new JdbcEstoqueRepository(new ConexaoJdbc(solta.fabrica()));
         estoqueSolto.baixar(1, 1);
         estoqueSolto.baixar(1, 1);
         V.igual("2 operações soltas = 2 conexões", 2, solta.conexoesAbertas());
         V.igual("sem transação não há commit", 0, solta.contar("commit"));
+
+        // 4) transação aninhada participa da transação externa
         ConexaoFalsa aninhada = new ConexaoFalsa();
         ConexaoJdbc conexaoAninhada = new ConexaoJdbc(aninhada.fabrica());
         conexaoAninhada.executar(() -> conexaoAninhada.executar(() -> "interna"));
         V.igual("aninhada reaproveita a transação externa", 1, aninhada.contar("setAutoCommit(false)"));
         V.igual("um único commit", 1, aninhada.contar("commit"));
 
+        // 5) SQLException vira PersistenciaException
         ConexaoFalsa quebrada = new ConexaoFalsa();
         quebrada.setFalharAoPreparar(true);
         boolean convertida = false;
@@ -309,12 +397,13 @@ private static Contexto novoContexto(BancoEmMemoria banco, TransacaoEmMemoria tr
         }
         V.verificar("SQLException é convertida em PersistenciaException", convertida);
 
+        // 6) uma venda completa é gravada em UMA transação, na ordem Venda -> Ingresso -> Item_venda
         ConexaoFalsa vendaBd = new ConexaoFalsa();
         ConexaoJdbc conexaoVenda = new ConexaoJdbc(vendaBd.fabrica());
         JdbcAssentoRepository assentosJdbc = new JdbcAssentoRepository(conexaoVenda);
         JdbcVendaRepository vendasJdbc = new JdbcVendaRepository(conexaoVenda, assentosJdbc);
-        Sessao sessao = new Sessao(7, new Filme(3, "Duna", "Ficção", "155"), 2, LocalTime.of(19, 0),
-            Sessao.STATUS_DISPONIVEL);
+        Sessao sessao = new Sessao(7, new Filme(3, "Duna", "Ficção", "155"), 2,
+            LocalDateTime.of(2026, 6, 8, 19, 0), Sessao.STATUS_DISPONIVEL);
         Produto pipoca = new Produto(1, "Pipoca Grande", new BigDecimal("20.00"));
         Venda venda = new Venda(LocalDateTime.now(RELOGIO), sessao,
             List.of(Assento.parse("A1"), Assento.parse("A2")), List.of(new ItemVenda(pipoca, 1)),

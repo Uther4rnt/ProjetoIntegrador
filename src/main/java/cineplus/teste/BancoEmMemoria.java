@@ -16,6 +16,8 @@ import cineplus.repository.ProdutoRepository;
 import cineplus.repository.SessaoRepository;
 import cineplus.repository.VendaRepository;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -26,6 +28,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+/**
+ * "Banco de dados" em memória que implementa todas as interfaces de repositório.
+ * Só é possível testar os serviços sem MySQL porque eles dependem das INTERFACES (princípio D).
+ */
 public class BancoEmMemoria implements FilmeRepository, SessaoRepository, ProdutoRepository,
         EstoqueRepository, AssentoRepository, VendaRepository {
 
@@ -37,7 +43,10 @@ public class BancoEmMemoria implements FilmeRepository, SessaoRepository, Produt
     private final List<Filme> filmes = new ArrayList<>();
     private int proximoId = 1;
 
+    /** Quando true, salvar uma venda falha (simula erro de banco no meio da operação). */
     public boolean falharAoSalvarVenda;
+
+    // ---------- métodos auxiliares usados pelos testes ----------
 
     public Produto cadastrarProduto(String nome, String preco, int quantidade) {
         Produto p = new Produto(proximoId++, nome, new BigDecimal(preco));
@@ -45,60 +54,87 @@ public class BancoEmMemoria implements FilmeRepository, SessaoRepository, Produt
         estoque.put(p.id(), quantidade);
         return p;
     }
+
+    /** Cadastra a sessão no dia 08/06/2026 (a mesma data do relógio fixo usado em Main). */
     public Sessao cadastrarSessao(String titulo, int sala, String horario) {
-        Filme f = salvar(new Filme(null, titulo, "Drama", "120"));
-        return salvar(new Sessao(null, f, sala, LocalTime.parse(horario), Sessao.STATUS_DISPONIVEL));
+        return cadastrarSessao(titulo, sala, LocalDateTime.of(LocalDate.of(2026, 6, 8), LocalTime.parse(horario)));
     }
+
+    public Sessao cadastrarSessao(String titulo, int sala, LocalDateTime dataHora) {
+        Filme f = salvar(new Filme(null, titulo, "Drama", "120"));
+        return salvar(new Sessao(null, f, sala, dataHora, Sessao.STATUS_DISPONIVEL));
+    }
+
     public void ocupar(int idSessao, Assento assento) {
         ocupados.computeIfAbsent(idSessao, k -> new HashSet<>()).add(assento);
     }
+
     public int quantidadeEmEstoque(String nomeProduto) {
         return produtos.values().stream().filter(p -> p.nome().equals(nomeProduto))
             .mapToInt(p -> estoque.get(p.id())).findFirst().orElse(-1);
     }
+
     public List<Venda> vendas() {
         return vendas;
     }
+
     public List<Filme> filmes() {
         return filmes;
     }
+
+    // ---------- FilmeRepository ----------
+
     @Override
     public Filme salvar(Filme filme) {
         Filme salvo = new Filme(proximoId++, filme.titulo(), filme.genero(), filme.duracao());
         filmes.add(salvo);
         return salvo;
     }
+
+    // ---------- SessaoRepository ----------
+
     @Override
     public Sessao salvar(Sessao sessao) {
-        Sessao salva = new Sessao(proximoId++, sessao.filme(), sessao.sala(), sessao.horario(), sessao.status());
+        Sessao salva = new Sessao(proximoId++, sessao.filme(), sessao.sala(), sessao.dataHora(), sessao.status());
         sessoes.put(salva.id(), salva);
         return salva;
     }
+
     @Override
     public List<Sessao> listarAtivas() {
         return sessoes.values().stream().filter(s -> !s.estaCancelada()).toList();
     }
+
     @Override
     public Optional<Sessao> buscarPorId(int idSessao) {
         return Optional.ofNullable(sessoes.get(idSessao));
     }
+
     @Override
     public void atualizarStatus(int idSessao, String novoStatus) {
         Sessao s = sessoes.get(idSessao);
-        sessoes.put(idSessao, new Sessao(s.id(), s.filme(), s.sala(), s.horario(), novoStatus));
+        sessoes.put(idSessao, new Sessao(s.id(), s.filme(), s.sala(), s.dataHora(), novoStatus));
     }
+
+    // ---------- ProdutoRepository ----------
+
     @Override
     public Optional<Produto> buscarPorNome(String nome) {
         return produtos.values().stream().filter(p -> p.nome().equals(nome)).findFirst();
     }
+
+    // ---------- EstoqueRepository ----------
+
     @Override
     public List<ItemEstoque> listar() {
         return produtos.values().stream().map(p -> new ItemEstoque(p, estoque.get(p.id()))).toList();
     }
+
     @Override
     public int quantidadeDisponivel(int idProduto) {
         return estoque.getOrDefault(idProduto, 0);
     }
+
     @Override
     public void definirQuantidade(int idProduto, int novaQuantidade) {
         if (!estoque.containsKey(idProduto)) {
@@ -106,6 +142,7 @@ public class BancoEmMemoria implements FilmeRepository, SessaoRepository, Produt
         }
         estoque.put(idProduto, novaQuantidade);
     }
+
     @Override
     public void baixar(int idProduto, int quantidade) {
         if (estoque.getOrDefault(idProduto, 0) < quantidade) {
@@ -113,10 +150,16 @@ public class BancoEmMemoria implements FilmeRepository, SessaoRepository, Produt
         }
         estoque.put(idProduto, estoque.get(idProduto) - quantidade);
     }
+
+    // ---------- AssentoRepository ----------
+
     @Override
     public Set<Assento> listarOcupados(int idSessao) {
         return new HashSet<>(ocupados.getOrDefault(idSessao, Set.of()));
     }
+
+    // ---------- VendaRepository ----------
+
     @Override
     public void salvar(Venda venda) {
         if (falharAoSalvarVenda) {
@@ -128,6 +171,7 @@ public class BancoEmMemoria implements FilmeRepository, SessaoRepository, Produt
             venda.getAssentos().forEach(a -> ocupar(venda.getSessao().id(), a));
         }
     }
+
     @Override
     public List<ResumoVenda> listarResumos() {
         List<ResumoVenda> resumos = new ArrayList<>();
